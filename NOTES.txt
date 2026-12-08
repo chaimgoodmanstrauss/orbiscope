@@ -1,0 +1,102 @@
+# Orbiscope — working notes
+
+Run: from `orbiscope/`, `python3 -m http.server <port>` and open `http://localhost:<port>/`.
+Console handles: `window.model`, `window.orbiscope` (`model`, `view`, `highlight`, `editor`, `presets`).
+
+Dev checks (no npm deps):
+- `node --import ./tools/register.mjs tools/test-model.mjs [sig …]` — model over many signatures, headless.
+- `node tools/browser-check.mjs <url> [steps.json]` — headless Chrome via DevTools Protocol; prints
+  console errors, off-origin requests, eval results, screenshots.
+- `node tools/vendor.mjs` — re-copy the engine from SymmHub (see `vendor/SOURCE.md`).
+
+Deploy: `./deploy.sh` → https://chaimgoodmanstrauss.com/orbiscope/ (`public_html/apps/orbiscope`).
+
+## Decisions
+
+- **Slim renderer, not SymRenderer.** SymRenderer builds its own dat.gui and pulls in the whole
+  uilib; `js/PatternView.js` is a single WebGL2 fragment shader that folds each pixel into the
+  fundamental domain with the engine's rule (outside a face and inside its bounds → apply that
+  face's transform). The folded point gives tile parity (teal/sand), the comma, and pixel distance
+  to every edge/cone/corner, so edges and highlights appear on *every* copy, not just the home tile.
+  `OrbifoldEdgeGLRenderer` is therefore not used or vendored.
+- **No dat.gui shipped at all.** `lib/invlib/modules.js` re-exports uilib (dat.gui) and twgl, and
+  every invlib file imports it. An import map in `index.html` redirects it to
+  `js/shims/invlib-modules.js` (same exports minus uilib/twgl/AnimationControl; Param* stubbed).
+  `tools/vendor.mjs` follows the shim instead of the original, so only 26 engine files (298 KB) are
+  copied. Node tests use the same redirect through `tools/node-shim-hook.mjs`.
+- **ParamStore + headless folder** (`js/ParamStore.js`): `WallPaperGroup_General` gets a fake
+  folder whose `add()` registers each `<key>_<n>_l|t` in the store; values live in the engine's own
+  `guiParams` object, so the engine reads them unchanged.
+- **Euclidean groups use Orbiscope's lattice parameters** (`lattice_b`, `lattice_c`, `lattice_x`,
+  `lattice_y`) fed to the engine's `iGroup_*` builders. Rigid: *442 442 4*2 *632 632 3*3 *333 333.
+  One ratio (handle at the top vertex): *2222 2*22 22* ** *x 22x xx. 2222: ratio + a handle that
+  slides the half-turn centres. o: the second lattice arrow is dragged freely.
+- **Spherical groups are drawn as an orthographic globe** (drag = arcball), not stereographically;
+  the shader folds in 3D, reflecting in the great-circle planes of the engine's walls (exact,
+  no point at infinity).
+- **Cone / corner points are found geometrically**: fixed points of short words in the
+  generators (length ≤ 2, ≤ 3 for ≤ 10 faces) plus the domain's vertices, kept if they lie in the
+  domain, then classified by folding a small circle round them (count of even/odd images → cone n
+  or corner n). Checked against the signature for all 46 presets. During a drag they follow their
+  word/vertex; full re-detection runs on release.
+- **Feature map (token ↔ geometry)**: hyperbolic edges via engine labels (`handle i` → i-th `o`,
+  `cap i` → i-th `x`, `band i` → (i+1)-th `*`, mirrors → all `*`, `conePair i` → the 2i−1, 2i-th
+  `2`s, `fold` → the leftover `2`); Euclidean/spherical edges by what their transform does (mirror,
+  glide, translation); points by kind + order.
+- **Hovering a glued edge lights it and its twin** (they are one edge of the orbifold). The plan's
+  Phase 4 check says "exactly one edge"; this is the deliberate reading.
+- **Grabbing works on any copy**, not only the home tile: the reduction word carries the grab back
+  to the domain, and anchoring keeps the grabbed point under the pointer (verified: within 1.5 px
+  after a 50% length change).
+- **Usual order** (Enter / chip) moves handles first, then cones, each `*` with its corners, then
+  crosscaps; digit order inside each group is kept as typed.
+- **Empty signature** = no symmetry: one comma on the sphere (price $0, 1 symmetry).
+- **Engine quirks worked around in `js/` (vendor untouched):** `iWallpaperGroup()` calls `getParam`
+  without importing it (Orbiscope dispatches to `iGroup_*` itself); `nonNegHashOrbifold` names
+  `2*22` as `*NN` (Orbiscope names Euclidean groups itself); `rebuildGui()` logs on every call
+  (silenced while building).
+- **No book page numbers** on captions: not verified against *The Symmetries of Things*.
+- Presets: 17 wallpaper groups, 16 spherical, 13 hyperbolic (hyperbolic params ported from
+  SymmHub's `apps/orbifold/presets` and `apps/sympix/presets/orbifold`).
+
+- **The comma is an object you can select and move** (`js/Motif.js`; groundwork for more art,
+  bitmaps and brushing later). A motif is a centre plus a frame in the domain's coordinates
+  (2D: `uv = A·(p − c)/size`; sphere: tangent vectors e1, e2). Grab any copy: the pointer is
+  carried into that copy's frame by its reduction word, the centre moves by the same amount,
+  and when it leaves the domain it is folded back in with its frame carried by the same group
+  element, so nothing jumps or flips. The shader draws the domain's own motif and those of tiles
+  one step away (two steps when ≤ 12 faces), so a comma straddling an edge is drawn whole.
+  Click = select (yellow outline on every copy), Esc or a click on empty space deselects. The
+  placement survives parameter changes, goes into undo and the URL (`m=`), and resets when the
+  signature changes.
+- **Credits:** header badges link to The Magic Theorem (themagictheorem.com) and to the
+  spacesheep "Classification of Surfaces" page the layout and interaction were modelled on.
+
+## Phase checks (run 2026-11-17, headless Chrome 1400×900 and 375×800)
+
+- Phase 0: page loads, zero console errors, no off-origin requests. ✔
+- Phase 1: `*2223` + `cornerPair_1_l=1.5` moves FD splanes; `*532` curvature +1, no params; `2222`
+  curvature 0; `23` bad. ✔
+- Phase 2: `*632 *2223 432 xx 2*22 o *532` (and 2223, 2222, 3*2x, 3333, x, ∅) render; pan works. ✔
+- Phase 3: typing `*2223` key by key never throws; `*235 → *236 → *237` crosses sphere → plane →
+  hyperbolic and the geometry switches. ✔
+- Phase 4: hover highlights the edge (and twin); drag reshapes with the grab point fixed; `*632`
+  has nothing draggable; `2222` handles reshape. ✔
+- Phase 5: on `3*2x`, `3` → gyration point, `*` → mirrors (+ corner), `2` → corner, `x` → crosscap
+  edge; and back from the pattern to the cells. ✔
+- Phase 6 (v1 SVG): χ / boundaries / sides correct for o, xx, *, **, *x, 2*22, o*. ✔
+- Phase 7: all 46 presets load and render; cones/corners match signatures; no overflow at 375 px. ✔
+- Phase 8: focus rings, aria-labels, DPR ≤ 2, context-loss message, URL hash state (`#*2223&cornerPair_1_l=1.65`). ✔
+
+- 2026-11-20: comma drag in `*632`, `*2223`, `*432` (moves, folds back, frame carried, no
+  errors); shift-drag twist changes `_t` on 2223, o2, 3333 (cut); 375 px: no overflow.
+
+## Open
+
+- Surface view v2 (3D mesh) not attempted — v1 SVG schematic only.
+- Glue arrows (chevrons) are drawn on the home tile in the disk and plane, not on the globe.
+- With several `*`s (or several cones of one order) a feature lights every matching character;
+  telling which kaleidoscope a hyperbolic mirror edge belongs to would need more bookkeeping.
+- Optional single-file `esbuild` bundle (opens from `file://`) not made.
+- Long-press-to-hover on touch is implemented but untested on a real device.
+- Very large hyperbolic signatures: the shader handles ≤ 64 faces, 32 cuts, 48 marked points.
